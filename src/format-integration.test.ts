@@ -138,7 +138,7 @@ describe('end-to-end format selection through defineTool', () => {
     expect([...(tool.resultEligibility?.capabilities ?? [])].sort()).toEqual(['csv', 'json', 'md', 'toon', 'tsv']);
   });
 
-  it('tools/list advertises the batch object while retaining operation resultFormats', () => {
+  it('tools/list preserves object operation output contracts and resultFormats', () => {
     defineListTool('fmt:arrlist', { result: z.array(z.object({ id: z.number(), name: z.string() })) });
     defineTool({
       name: 'fmt:objtool',
@@ -151,7 +151,7 @@ describe('end-to-end format selection through defineTool', () => {
     const listings = listMcpProjections();
     const arr = listings.find((l) => l.name === 'fmt:arrlist')!;
     const obj = listings.find((l) => l.name === 'fmt:objtool')!;
-    expect(arr.outputSchema).toEqual(lookupByMcpName('fmt:arrlist')!.batchContract!.resultJsonSchema);
+    expect(arr.outputSchema).toBeUndefined();
     expect(mcpObjectOutputSchema(lookupByMcpName('fmt:arrlist')!.outputJsonSchema)).toBeUndefined();
     expect(arr.resultFormats).toEqual(['json', 'toon', 'csv', 'tsv', 'md']);
     // Mirrored onto _meta so it survives strict SDK validation.
@@ -161,7 +161,7 @@ describe('end-to-end format selection through defineTool', () => {
     expect(obj.resultFormats).toEqual(['json']);
   });
 
-  it('retains every business union branch underneath the canonical batch output', () => {
+  it('retains every object business union branch alongside batch output', () => {
     // A state-discriminated union projects to a type-less root `anyOf`. Every
     // instance is still a JSON object, so it must reach MCP clients — before
     // WI-10002937 the `type === 'object'` gate silently dropped it.
@@ -191,7 +191,7 @@ describe('end-to-end format selection through defineTool', () => {
     const branches = (operationSchema.anyOf ?? operationSchema.oneOf) as unknown[];
     expect(branches).toHaveLength(2);
     expect(JSON.stringify(operationSchema)).toContain('"ready"');
-    expect(listings.find((l) => l.name === 'fmt:unionmixed')!.outputSchema?.type).toBe('object');
+    expect(listings.find((l) => l.name === 'fmt:unionmixed')!.outputSchema).toBeUndefined();
     expect(mcpObjectOutputSchema(lookupByMcpName('fmt:unionmixed')!.outputJsonSchema)).toBeUndefined();
     expect(mcpObjectOutputSchema({ type: 'array', items: { type: 'object' } })).toBeUndefined();
   });

@@ -20,7 +20,7 @@
 
 import { type ZodTypeAny } from 'zod';
 import { resolveToolExecutionContract } from './execution-contract';
-import { assertBatchOperationSchema, resolveToolBatchDeclaration, type ToolBatchContract, type ToolBatchDeclaration } from './batch';
+import { assertBatchOperationSchema, nestSchema, resolveToolBatchDeclaration, type ToolBatchContract, type ToolBatchDeclaration } from './batch';
 import type {
   EmitCallback,
   ProgressCallback,
@@ -2605,7 +2605,19 @@ export function listMcpProjections(
     // arrays, so we only emit the spec-standard `outputSchema` for object-rooted
     // shapes; the array/list case advertises capability via the `resultFormats`
     // extension below (which the SDK tolerates as an unknown field).
-    const outputSchema = mcpObjectOutputSchema(tool.batchContract?.resultJsonSchema ?? tool.outputJsonSchema);
+    // Inline calls retain their operation result. The framework envelope only
+    // describes batch calls, so it cannot replace the singleton contract.
+    // Without an object operation contract, neither shape can be promised for
+    // every supported request. Preserve format negotiation without advertising one.
+    const operationOutput = mcpObjectOutputSchema(tool.outputJsonSchema);
+    const outputSchema = operationOutput && tool.batchContract ? {
+      type: 'object',
+      $defs: {
+        operation: nestSchema(operationOutput, '#/$defs/operation'),
+        batch: nestSchema(tool.batchContract.resultJsonSchema, '#/$defs/batch'),
+      },
+      anyOf: [{ $ref: '#/$defs/operation' }, { $ref: '#/$defs/batch' }],
+    } : operationOutput;
     if (outputSchema) listing.outputSchema = outputSchema;
     if (tool.resultEligibility) {
       const formats = [...tool.resultEligibility.capabilities] as McpToolListing['resultFormats'];

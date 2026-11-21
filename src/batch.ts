@@ -215,7 +215,7 @@ export async function normalizeBatchRequest(
 }
 
 /** Rebase local JSON pointers when nesting the existing operation schema. */
-function nestSchema(value: unknown, prefix: string): unknown {
+export function nestSchema(value: unknown, prefix: string): unknown {
   if (Array.isArray(value)) return value.map((entry) => nestSchema(entry, prefix));
   if (!isObject(value)) return value;
   // A resource with its own $id already has the correct local reference scope.

@@ -811,10 +811,25 @@ describe('operation-derived batch schemas and registration', () => {
       { _batch: 1, items: [item, item, item] }, { _batch: 1, items: [item], extra: true }]) {
       expect(exact(input)).toBe(false);
     }
-    expect(listing.outputSchema).toEqual(tool.batchContract!.resultJsonSchema);
+    expect(listing.outputSchema).toBeUndefined(); // No declared operation output contract.
     expect(tool.inputSchema.anyOf).toBeUndefined();
     expect(tool.inputSchema.allOf).toBeUndefined();
     expect((tool.inputSchema.properties as any).key).toBeDefined();
+  });
+
+  it('validates both singleton and batch outputs while preserving recursive result refs', () => {
+    const node: z.ZodType = z.lazy(() => z.strictObject({ key: z.string(), children: z.array(node).optional() }));
+    defineTool({ name: 'batch-test:published-output', requirePrincipal: false, capability: 'test:read',
+      args: z.object({}), result: node, handler: async () => ({ data: { key: 'root' } }) });
+    const listing = listMcpProjections().find(row => row.name === 'batch-test:published-output')!;
+    const validate = ajv().compile(listing.outputSchema!);
+    expect(validate({ key: 'root', children: [{ key: 'child' }] })).toBe(true);
+    expect(validate({ ok: true, batchId: 'b', results: [{ itemId: 'a', ok: true, status: 'completed',
+      output: { data: { key: 'root' } } }], counts: { ok: 1, failed: 0 } })).toBe(true);
+    expect(validate({ key: 3 })).toBe(false);
+    expect(validate({ key: 'root', children: [{ key: 3 }] })).toBe(false);
+    expect(validate({ ok: true, batchId: 'b', results: [{ ok: true, status: 'completed' }],
+      counts: { ok: 1, failed: 0 } })).toBe(false);
   });
 
   it('publishes nested recursive operation refs without losing singleton validation', () => {
