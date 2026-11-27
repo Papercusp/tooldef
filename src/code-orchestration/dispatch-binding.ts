@@ -96,7 +96,9 @@ export function unwrapToolResult(result: ToolResult | undefined): unknown {
   // body is raw text or NDJSON. Arbitrary prose is never a reason to select a
   // later JSON record, and split JSON still decodes as one complete value.
   const rawText = textItems.map((item) => item.text).join('\n');
-  const bodyItems = textItems.filter(item => !/^(?:\[projection:|⚠ (?:pick path\(s\)|the tool or its payload shaper marked)|Projection inspects rendered JSON lines;|See also:)/.test(item.text));
+  // A successful projection appends its footer with a leading newline.
+  const advisory = /^(?:(?:\r?\n)?\[projection:|⚠ (?:pick path\(s\)|the tool or its payload shaper marked)|Projection inspects rendered JSON lines;|See also:)/;
+  const bodyItems = textItems.filter(item => !advisory.test(item.text));
   const text = bodyItems.map(item => item.text).join('\n');
   const marker = FORMAT_MARKER_RE.exec(text);
   if (marker && isResultFormat(marker[1]) && marker[1] !== 'md') {

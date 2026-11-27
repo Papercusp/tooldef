@@ -51,6 +51,18 @@ describe('unwrapToolResult (B-CX-1A dispatch binding)', () => {
     expect(unwrapToolResult(tr({ content: [{ type: 'text', text: 'hello' }] as never }))).toBe('hello');
   });
 
+  it('decodes a projected reader result followed by the transport footer', () => {
+    const body = { results: [{ id: 'WI-42', ok: true, workItem: { id: 'WI-42', state: 'open' } }] };
+    const footer = '\n[projection: pick results[].id,results[].workItem → 9 of 9 lines (80% saved)]';
+    const payload = { type: 'text' as const, text: JSON.stringify(body) };
+    const notice = { type: 'text' as const, text: footer };
+
+    expect(unwrapToolResult(tr({ content: [payload, notice] }))).toEqual(body);
+    const next = { type: 'text' as const, text: '{"id":"WI-43"}' };
+    expect(unwrapToolResult(tr({ content: [payload, next, notice] })))
+      .toBe([payload.text, next.text, footer].join('\n'));
+  });
+
   it('preserves a projected body after its advisory through the real dispatch path', async () => {
     const advisory = 'Projection inspects rendered JSON lines; the source is partial.';
     const body = '        "state": "done",';
