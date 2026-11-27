@@ -2121,6 +2121,7 @@ function extractRefusalDetails(r: { content?: Array<{ text?: string; [k: string]
 async function recordTelemetry(
   exec: DispatchExecution,
   result: DispatchProjectedResult,
+  onCommitted?: (invocationRef: string) => Promise<void>,
 ): Promise<void> {
   const {
     deps,
@@ -2163,7 +2164,7 @@ async function recordTelemetry(
   const isKernelDenial = kernelPreflight?.decision === 'deny' || kernelEnforcement?.decision === 'deny';
   // Declared premises and irreversible calls need evidence even when this
   // transport has no quota window (HTTP/IPC and unscoped internal calls).
-  if (!exec.invocationRef && !isGateDenial && !isKernelDenial && !windowKey &&
+  if (!onCommitted && !exec.invocationRef && !isGateDenial && !isKernelDenial && !windowKey &&
       !exec.premises.provided && !exec.premises.irreversible &&
       !deps.recordWithoutWindow?.(toolName)) return;
 
@@ -2293,6 +2294,7 @@ async function recordTelemetry(
         invocationRef: exec.invocationRef,
         durationMs: Date.now() - startedAt,
         status,
+        ...(onCommitted ? { onCommitted } : {}),
         // Persist the dispatcher error CLASS (computed above, then historically
         // discarded) so the watchdog can tell a deterministic config bug from a
         // transient crash without LIKE-matching errorMessage (P-007 / D-009).
@@ -2678,7 +2680,7 @@ export async function runBatchDispatchStack(
     try {
       // notify-classification: {"id":"libs/generic/tooldef/src/dispatch-stack.ts#<module>/runBatchDispatchStack/invokeItem:3f5fe03d519b8065a17a:1","classification":"durable","reason":"Unresolved callback branches reach notification roots at this exact source site. No loss-tolerance or terminal-delivery proof is established; preserve the delivery requirement through wrappers. Delivery remains unverified.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
       return await runOperationDispatchStack(tool, toolName, args, childCtx, deps, stack,
-        coordinator ? { itemId: item.itemId, coordinator } : undefined);
+        coordinator ? { itemId: item.itemId, coordinator } : undefined, legacyResponse ? undefined : item.itemId);
     } catch (error) {
       return { ok: false, error: { code: 'handler_error', message: error instanceof Error ? error.message : String(error) } };
     } finally {
@@ -2729,6 +2731,7 @@ async function runOperationDispatchStack(
   deps: DispatchProjectedDeps,
   stack: ReadonlyArray<DispatchStep>,
   nativeBatch?: DispatchExecution['nativeBatch'],
+  batchItemId?: string,
 ): Promise<DispatchProjectedResult> {
   const exec = initExecution(tool, toolName, input, ctx, deps);
   exec.nativeBatch = nativeBatch;
@@ -2762,6 +2765,8 @@ async function runOperationDispatchStack(
     }
   }
   let result: DispatchProjectedResult | null = null;
+  let committedInvocation: Promise<string | null> | undefined;
+  let finishAnnotation: (() => void) | undefined;
   try {
     for (const step of stack) {
       const stepStarted = dispatchStarted === null ? null : performance.now();
@@ -2798,7 +2803,6 @@ async function runOperationDispatchStack(
         },
       };
     }
-    return result;
   } finally {
     const settled = result ?? {
       ok: false,
@@ -2843,7 +2847,12 @@ async function runOperationDispatchStack(
     try { await exec.quotaReservation?.settle(exec.quotaConsumed ? 'commit' : 'release'); }
     catch { quotaSettlementFailed = true; }
     // notify-classification: {"id":"libs/generic/tooldef/src/dispatch-stack.ts#<module>/runOperationDispatchStack:56581e55ce71b6f260bc:1","classification":"durable","reason":"Unresolved callback branches reach notification roots at this exact source site. No loss-tolerance or terminal-delivery proof is established; preserve the delivery requirement through wrappers. Delivery remains unverified.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
-    await recordTelemetry(exec, settled);
+    let onCommitted: ((ref: string) => Promise<void>) | undefined;
+    if (!settled.ok && deps.finalizeResponse && deps.recordInvocation && ctx.workspaceId && ctx.harnessSlug) {
+      const annotation = new Promise<void>(resolve => { finishAnnotation = resolve; });
+      committedInvocation = new Promise(resolve => { onCommitted = ref => { resolve(ref); return annotation; }; });
+    }
+    await recordTelemetry(exec, settled, onCommitted);
     // Event-reaction observation point (D-001). Fired AFTER telemetry, on every
     // path. Best-effort + non-blocking: the host's postInvoke matches rules and
     // SCHEDULES reactions (durable queue / fire-and-forget), it must not run a
@@ -2897,4 +2906,17 @@ async function runOperationDispatchStack(
         meta: { ...result.error.meta, quotaSettlement } };
     }
   }
+  if (deps.finalizeResponse) {
+    try {
+      const notice = await deps.finalizeResponse({ toolName, batchItemId, args: exec.input, ctx, callId: exec.callId,
+        committedInvocation: committedInvocation ?? Promise.resolve(exec.invocationRef ?? null), result });
+      if (notice && result.result) return { ...result, result: { ...result.result,
+        content: [...result.result.content, { type: 'text', text: notice.visibleNotice }],
+        _meta: { ...result.result._meta, knownIssueContext: notice.metadata } } };
+      if (notice && result.error) return { ...result, error: { ...result.error,
+        visibleNotice: notice.visibleNotice, meta: { ...result.error.meta, knownIssueContext: notice.metadata } } };
+    } catch { /* Optional guidance cannot replace the operation's response. */ }
+    finally { finishAnnotation?.(); }
+  }
+  return result;
 }

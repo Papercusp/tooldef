@@ -207,7 +207,7 @@ export class InvalidInputError extends Error {
 export interface DispatchProjectedResult {
   ok: boolean;
   result?: ToolResult;
-  error?: { code: DispatchProjectedErrorCode; message: string; meta?: Record<string, unknown> };
+  error?: { code: DispatchProjectedErrorCode; message: string; meta?: Record<string, unknown>; visibleNotice?: string };
 }
 
 /* ─── Dispatch deps (DI surface) ─────────────────────────────────────── */
@@ -357,6 +357,18 @@ export type DispatchAuthorization =
     }>;
 
 export interface DispatchProjectedDeps {
+  /** Runs after raw telemetry and post-invoke observation. A transport that further
+   * projects the response can defer this hook to its own presentation boundary. */
+  finalizeResponse?(request: {
+    toolName: string;
+    batchItemId?: string;
+    args: unknown;
+    ctx: UnifiedToolContext;
+    callId: string;
+    result: DispatchProjectedResult;
+    /** A dispatcher-owned reference, resolved only after the invocation row commits. */
+    committedInvocation: Promise<string | null>;
+  }): Promise<{ visibleNotice: string; metadata: Record<string, unknown> } | null>;
   /**
    * Explicit transport compatibility negotiation. Canonical dispatch defaults to
    * batch-v1 for either singleton shorthand or an envelope. An operation-v0
@@ -520,6 +532,8 @@ export interface DispatchProjectedDeps {
   recordWithoutWindow?(toolName: string): boolean;
   /** Persist a tool-invocation record. Best-effort. */
   recordInvocation?(input: {
+    /** Framework-only join for a response produced before normal invocation observation. */
+    onCommitted?: (invocationRef: string) => Promise<void>;
     toolName: string;
     pluginName: string;
     ctx: UnifiedToolContext;
