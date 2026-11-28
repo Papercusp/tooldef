@@ -694,6 +694,38 @@ describe('operation-derived batch schemas and registration', () => {
     ]) expect(validate(input)).toBe(false);
   });
 
+  it.each([
+    ['object', toJsonSchema(operation)],
+    ['anyOf', { anyOf: [toJsonSchema(operation), toJsonSchema(z.strictObject({ id: z.number() }))] }],
+    ['oneOf', { oneOf: [toJsonSchema(operation), toJsonSchema(z.strictObject({ id: z.number() }))] }],
+  ] as const)('publishes a direct batch argument reference for an object-only %s', (_shape, schema) => {
+    const request = createToolBatchContract(operation, schema).requestJsonSchema;
+    const [envelope] = request.anyOf as Array<{ properties: { items: unknown } }>;
+    const item = { properties: { args: { $ref: '#/$defs/operation' } } };
+    expect(envelope!.properties.items).toMatchObject({ anyOf: [{ items: item }, item] });
+
+    const validate = ajv().compile(request);
+    const validateOperation = ajv().compile(schema);
+    for (const args of [{ key: 'a' }, { id: 4 }, { key: 4 }, 'a', null, []]) {
+      const accepted = validateOperation(args);
+      expect(validate({ _batch: 1, items: { args } })).toBe(accepted);
+      expect(validate({ _batch: 1, items: [{ args }] })).toBe(accepted);
+    }
+  });
+
+  it.each([
+    { anyOf: [{ type: 'object' }, { type: 'string' }] },
+    { oneOf: [{ type: 'object' }, { type: 'string' }] },
+    { type: ['object', 'string'] },
+    {},
+  ])('keeps the batch argument object guard when the operation also permits a string', schema => {
+    const validate = ajv().compile(createToolBatchContract(operation, schema).requestJsonSchema);
+    expect(ajv().compile(schema)('business value')).toBe(true);
+    expect(validate({ _batch: 1, items: { args: {} } })).toBe(true);
+    expect(validate({ _batch: 1, items: { args: 'business value' } })).toBe(false);
+    expect(validate({ _batch: 1, items: [{ args: 'business value' }] })).toBe(false);
+  });
+
   it('preserves local recursive refs in nested operation schemas and caller schemas', () => {
     const json = { type: 'object', properties: {
       key: { $ref: '#/$defs/key' }, child: { $ref: '#' },
