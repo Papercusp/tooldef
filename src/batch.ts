@@ -74,10 +74,10 @@ export interface ToolBatchDeclaration<TArgs = unknown, TContext = UnifiedToolCon
   readonly toHandlerArgs?: (args: unknown) => TArgs;
   /** Project the logical child response for batch-v1, before normal serialization. */
   readonly result?: (response: ToolResponse | ToolResult, args: TArgs) => ToolResponse | ToolResult;
-  readonly legacy?: {
-    readonly schema: StandardSchemaV1;
-    readonly toOperation: (args: unknown) => unknown;
-  };
+  readonly legacy?: { readonly schema: StandardSchemaV1 } & (
+    | { readonly toOperation: (args: unknown) => unknown }
+    | { readonly toOperations: (args: unknown) => readonly Record<string, unknown>[] }
+  );
   /** Never called by normalization or registration; admission is a dispatch concern. */
   readonly execute?: (
     items: readonly AdmittedBatchItem<TArgs, TContext>[],
@@ -197,6 +197,12 @@ export async function normalizeBatchRequest(
   if (declaration.legacy) {
     const parsed = await standardValidate(declaration.legacy.schema, input);
     if (parsed.ok) {
+      if ('toOperations' in declaration.legacy) {
+        const operations = declaration.legacy.toOperations(parsed.value);
+        if (!Array.isArray(operations)) throw new BatchEnvelopeError('Legacy bulk adapter must return an array of operations.');
+        const items = envelopeItems({ items: operations.map(args => ({ args })) }, maxItems);
+        return Object.freeze({ source: 'legacy', items });
+      }
       const args = declaration.legacy.toOperation(parsed.value);
       if (!isObject(args)) throw new BatchEnvelopeError('Legacy adapter must return one operation object.');
       return Object.freeze({ source: 'legacy', items: Object.freeze([Object.freeze({ itemId: 'item-1', args })]) });

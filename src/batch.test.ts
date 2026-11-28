@@ -673,6 +673,26 @@ describe('permanent shallow batch normalization', () => {
       source: 'legacy', items: [{ itemId: 'item-1', args: { key: 'a' } }],
     });
   });
+
+  it('expands only declared bulk selectors, retaining duplicate inputs, order and bounds', async () => {
+    const schema = z.strictObject({ keys: z.array(z.string()), ids: z.array(z.string()) });
+    const legacy = {
+      schema,
+      toOperations(value: unknown) {
+        const { keys, ids } = schema.parse(value);
+        return keys.map(key => ({ key, ids }));
+      },
+    };
+    const wire = contract({ legacy, maxItems: 3 });
+    const ids = ['business', 'business'];
+    const keys = ['repeat', 'other', 'repeat'];
+    expect(await wire.normalize({ keys, ids })).toEqual({
+      source: 'legacy',
+      items: keys.map((key, index) => ({ itemId: 'item-' + (index + 1), args: { key, ids } })),
+    });
+    await expect(wire.normalize({ keys: [], ids })).rejects.toThrow('1–3');
+    await expect(wire.normalize({ keys: [...keys, 'extra'], ids })).rejects.toThrow('1–3');
+  });
 });
 
 describe('operation-derived batch schemas and registration', () => {
