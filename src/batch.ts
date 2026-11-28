@@ -281,11 +281,19 @@ export function createToolBatchContract(
   if (declaresMarker(operationJsonSchema) || (legacyJsonSchema && declaresMarker(legacyJsonSchema))) {
     throw new Error('Root _batch is reserved; declare a nested-args operation adapter for business _batch data.');
   }
+  const operationRef = { $ref: '#/$defs/operation' };
+  // Open schemas and mixed unions can also match scalars. Only omit the
+  // envelope's object guard when the referenced operation already enforces it.
+  const isObjectArm = (arm: unknown) => isObject(arm) && arm.$ref === undefined && arm.type === 'object';
+  const requiresObject = operationJsonSchema.$ref === undefined && (
+    isObjectArm(operationJsonSchema) || [operationJsonSchema.anyOf, operationJsonSchema.oneOf]
+      .some(branches => Array.isArray(branches) && branches.length > 0 && branches.every(isObjectArm))
+  );
   const itemSchema = {
     type: 'object',
     properties: {
       itemId: { type: 'string', minLength: 1, maxLength: BATCH_ITEM_ID_MAX_LENGTH },
-      args: { type: 'object', allOf: [{ $ref: '#/$defs/operation' }] },
+      args: requiresObject ? operationRef : { type: 'object', allOf: [operationRef] },
     },
     required: ['args'],
     additionalProperties: false,
@@ -308,7 +316,7 @@ export function createToolBatchContract(
     },
     anyOf: [
       envelopeSchema,
-      { allOf: [{ $ref: '#/$defs/operation' }, withoutMarker] },
+      { allOf: [operationRef, withoutMarker] },
       ...(legacyJsonSchema ? [{ allOf: [{ $ref: '#/$defs/legacy' }, withoutMarker] }] : []),
     ],
   };
