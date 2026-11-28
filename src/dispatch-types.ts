@@ -357,6 +357,8 @@ export type DispatchAuthorization =
     }>;
 
 export interface DispatchProjectedDeps {
+  /** Host-owned script deadline. A child observing this same cutoff can expire the whole run. */
+  sharedDeadline?: { atMs: number; controller: AbortController };
   /** Runs after raw telemetry and post-invoke observation. A transport that further
    * projects the response can defer this hook to its own presentation boundary. */
   finalizeResponse?(request: {

@@ -715,11 +715,21 @@ function armDispatchDeadline(exec: DispatchExecution): void {
     exec.ctx.executionDeadlineAtMs ?? Infinity,
   );
   const remainingMs = deadlineAtMs - Date.now();
+  const onDeadline = (): void => {
+    const shared = exec.deps.sharedDeadline;
+    if (shared?.atMs === deadlineAtMs) {
+      shared.controller.abort();
+      // Also stop a call whose parent listener has not yet been installed during admission.
+      abortExecution(exec, 'parent-signal');
+    } else {
+      abortExecution(exec, 'dispatcher-timeout');
+    }
+  };
   if (remainingMs <= 0) {
-    abortExecution(exec, 'dispatcher-timeout');
+    onDeadline();
     return;
   }
-  const timer = setTimeout(() => abortExecution(exec, 'dispatcher-timeout'), remainingMs);
+  const timer = setTimeout(onDeadline, remainingMs);
   if (typeof timer.unref === 'function') timer.unref();
   exec.timeoutTimer = timer;
   // Compose a caller-supplied signal only when one exists. Reaction runners,

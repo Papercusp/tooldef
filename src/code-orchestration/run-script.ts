@@ -210,6 +210,8 @@ export interface RunScriptOptions {
   timeoutMs?: number;
   /** Absolute caller budget shared with host dispatches; preparation consumes it too. */
   deadlineAtMs?: number;
+  /** A child dispatch can observe the shared cutoff before the worker's timer is delivered. */
+  deadlineSignal?: AbortSignal;
   /**
    * Called immediately before the worker is terminated by the wall-clock budget. Host-side tool
    * calls may still be awaiting their real handler after the worker is gone. The hook may return
@@ -1274,7 +1276,7 @@ export async function runOrchestrationScript(
 
   // Nothing starts for a caller that already gave up.
   if (opts.signal?.aborted) return { ok: false, error: SCRIPT_ABORTED_ERROR, logs };
-  if (deadlineAtMs <= Date.now()) {
+  if (opts.deadlineSignal?.aborted || deadlineAtMs <= Date.now()) {
     return { ok: false, error: 'script_timeout: shared deadline exhausted before worker start', logs };
   }
 
@@ -1314,6 +1316,7 @@ export async function runOrchestrationScript(
       settled = true;
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
+      opts.deadlineSignal?.removeEventListener('abort', onDeadline);
       worker.removeListener('message', onMessage);
       worker.removeListener('error', onError);
       worker.removeListener('exit', onExit);
@@ -1379,7 +1382,9 @@ export async function runOrchestrationScript(
     // Arm before accepting worker messages, against the same deadline its child dispatches
     // inherit. A fresh relative timer here lets a child expire first and settle the script
     // as a tool error instead of cancelling the worker and preserving its timeout census.
-    const timer = setTimeout(() => stop(`script_timeout after ${timeoutMs}ms`), Math.max(0, deadlineAtMs - Date.now()));
+    const onDeadline = (): void => stop(`script_timeout after ${timeoutMs}ms`);
+    const timer = setTimeout(onDeadline, Math.max(0, deadlineAtMs - Date.now()));
+    opts.deadlineSignal?.addEventListener('abort', onDeadline, { once: true });
     // A caller abort is the same kill switch as the wall-clock budget (D-009): terminating the
     // worker is what stops the script queueing more host work; the hook then settles the rest.
     function onAbort(): void {
@@ -1435,6 +1440,9 @@ export async function runOrchestrationScript(
     };
     worker.on('error', onError);
     worker.on('exit', onExit);
+    // The dynamic import above can yield between the initial check and listener registration.
+    if (opts.signal?.aborted) return onAbort();
+    if (opts.deadlineSignal?.aborted) return onDeadline();
     if (kernel) {
       kernel.stop = stop;
       worker.postMessage({ t: 'execute', script, maxLogLines, sleepMaxMs: opts.sleepMaxMs, inputs, runId });

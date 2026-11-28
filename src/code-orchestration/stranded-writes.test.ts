@@ -14,6 +14,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { detectStrandedWrites, runToolOrchestration } from './orchestrate';
+import { runOrchestrationScript } from './run-script';
 import type { StaticToolCall } from './parse-check';
 import type { ProjectedTool, UnifiedToolContext } from '../tool-projection';
 import type { DispatchProjectedDeps } from '../dispatch-types';
@@ -300,7 +301,11 @@ line 2";
     await secondSettled;
   });
 
-  it('settles an abort-cooperative write within grace and preserves its exact settled callId', async () => {
+  const observeChildDeadlineFirst: typeof runOrchestrationScript = (script, facade, opts) =>
+    // Only postpone the worker's fallback clock. Host dispatch still has the original deadline.
+    runOrchestrationScript(script, facade, { ...opts, deadlineAtMs: undefined, timeoutMs: 5_000 });
+
+  async function checkCooperativeSettlement(executeScript: typeof runOrchestrationScript): Promise<void> {
     const starts: string[] = [];
     const settles: Array<{ callId?: string; status: string }> = [];
     const errors: Array<string | undefined> = [];
@@ -337,6 +342,7 @@ line 2";
         tools: [write],
         timeoutMs: 500,
         timeoutGraceMs: 50,
+        executeScript,
       },
     );
 
@@ -361,22 +367,27 @@ line 2";
         outputReferences: [],
       },
     ]);
+  }
+
+  it('settles an abort-cooperative write within grace and preserves its exact settled callId', () =>
+    checkCooperativeSettlement(runOrchestrationScript));
+
+  it('settles the same write as cancelled when the child observes the script deadline first', () =>
+    checkCooperativeSettlement(observeChildDeadlineFirst));
+
+  const writeUntilAborted = mkTool('wi:checkpoint', 'write', async (_args, innerCtx) => {
+    const signal = (innerCtx as UnifiedToolContext).signal;
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    return json({ ok: true });
   });
 
   it('keeps a dispatch deadline distinct from parent cancellation', async () => {
     const starts: string[] = [];
     const settles: Array<{ callId?: string; status: string }> = [];
-    const write = {
-      ...mkTool('wi:checkpoint', 'write', async (_args, innerCtx) => {
-        const signal = (innerCtx as UnifiedToolContext).signal;
-        await new Promise<void>((resolve) => {
-          if (signal.aborted) resolve();
-          else signal.addEventListener('abort', () => resolve(), { once: true });
-        });
-        return json({ ok: true });
-      }),
-      timeoutSec: 0.01,
-    };
+    const write = { ...writeUntilAborted, timeoutSec: 0.01 };
     const r = await dispatchProjectedTool(write, 'wi:checkpoint', {}, MAKE_CTX(), recordingDeps(starts, settles));
 
     expect(r.ok).toBe(false);
@@ -387,6 +398,24 @@ line 2";
       status: 'recovery-incomplete',
       attemptId: starts[0],
     });
+  });
+
+  it.each(['tool', 'execution'])('attributes a shorter %s budget to the child dispatch', async (budget) => {
+    const starts: string[] = [];
+    const settles: Array<{ callId?: string; status: string }> = [];
+    const write = budget === 'tool' ? { ...writeUntilAborted, timeoutSec: 0.025 } : writeUntilAborted;
+    const result = await runToolOrchestration('return await tools.wi.checkpoint({});', {
+      ctx: MAKE_CTX(),
+      deps: recordingDeps(starts, settles),
+      tools: [write],
+      timeoutMs: 3_000,
+      wrapDispatch: (_tool, _name, _args, ctx, next) =>
+        next(budget === 'execution' ? { ...ctx, executionDeadlineAtMs: Date.now() + 25 } : ctx),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('tool wi:checkpoint failed [timeout]');
+    expect(starts).toHaveLength(1);
+    expect(settles).toEqual([{ callId: starts[0], status: 'timeout' }]);
   });
 
   it('aborts a pending inner tool when the code:run worker deadline expires', async () => {

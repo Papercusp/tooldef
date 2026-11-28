@@ -1005,13 +1005,15 @@ export async function runToolOrchestration(
   const deadlineAtMs = typeof inheritedDeadlineAtMs === 'number' && Number.isFinite(inheritedDeadlineAtMs)
     ? Math.min(workerDeadlineAtMs, inheritedDeadlineAtMs)
     : workerDeadlineAtMs;
+  const sharedDeadline = { atMs: deadlineAtMs, controller: new AbortController() };
+  const dispatchSignal = AbortSignal.any([orchestrationAbort.signal, sharedDeadline.controller.signal]);
   // Every child reached through this facade is a code-mode call. Handlers use
   // this marker to return machine-readable structuredContent, and tools:invoke
   // uses it to request the full nested payload instead of the model-facing tier.
   const dispatchCtx: UnifiedToolContext = {
     ...ctx,
     codeMode: true,
-    signal: orchestrationAbort.signal,
+    signal: dispatchSignal,
     deadlineAtMs,
   };
   const plannedMutations: PlannedMutation[] = [];
@@ -1121,7 +1123,7 @@ export async function runToolOrchestration(
     // D-009: after an abort (the caller's deadline, detach or supersession, or this run's own
     // timeout) no new host work begins — including a call the worker posted just before it was
     // terminated. Refused before the dispatcher is entered, so it provably wrote nothing.
-    if (orchestrationAbort.signal.aborted) {
+    if (dispatchSignal.aborted) {
       throw new ToolDispatchError(name, 'orchestration_aborted', 'the orchestration was cancelled before this call started');
     }
     const effect = resolveFacadeToolEffect(tool, name, args, tools);
@@ -1177,6 +1179,7 @@ export async function runToolOrchestration(
     // id with this call record without heuristic matching on tool name or session context.
     const callDeps: DispatchProjectedDeps = {
       ...deps,
+      sharedDeadline,
       onDispatchStart: (event) => {
         activeCall.callId = event.callId;
         activeCall.timing.callId = event.callId;
@@ -1298,6 +1301,7 @@ export async function runToolOrchestration(
     ...(opts.kernel ? { kernel: opts.kernel } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
     deadlineAtMs,
+    deadlineSignal: sharedDeadline.controller.signal,
     ...(opts.timeoutGraceMs !== undefined ? { timeoutGraceMs: opts.timeoutGraceMs } : {}),
     onTimeout: settleOnTimeout,
     // The caller's abort terminates the worker too; aborting in-flight handlers alone would let
