@@ -72,6 +72,7 @@ export interface ToolBatchDeclaration<TArgs = unknown, TContext = UnifiedToolCon
   /** Logical wire operation; an explicit adapter may target a different legacy handler input. */
   readonly operation?: StandardSchemaV1;
   readonly toHandlerArgs?: (args: unknown) => TArgs;
+  /** Project the logical child response for batch-v1, before normal serialization. */
   readonly result?: (response: ToolResponse | ToolResult, args: TArgs) => ToolResponse | ToolResult;
   readonly legacy?: {
     readonly schema: StandardSchemaV1;

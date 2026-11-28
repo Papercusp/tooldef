@@ -1088,11 +1088,14 @@ const invokeStep: DispatchStep = {
           const ov = await deps.overrideTool(toolName, input, handlerCtx);
           if (ov !== PASS_THROUGH) { exec.quotaConsumed = true; return ov as ToolResult; }
         }
-        if (exec.nativeBatch && tool.prepareInvocation) {
+        const adaptBatchResult = tool.batch?.result !== undefined && deps.batchResponseVersion !== 'operation-v0';
+        if (tool.prepareInvocation && (exec.nativeBatch || adaptBatchResult)) {
           exec.quotaConsumed = true;
           const prepared = await tool.prepareInvocation(input, handlerCtx);
-          const response = await exec.nativeBatch.coordinator.arrive(exec.nativeBatch.itemId, exec, prepared);
-          return prepared.finalize(response);
+          const response = exec.nativeBatch
+            ? await exec.nativeBatch.coordinator.arrive(exec.nativeBatch.itemId, exec, prepared)
+            : await prepared.invoke();
+          return prepared.finalize(response, adaptBatchResult);
         }
         exec.quotaConsumed = true;
         return tool.fn(input, handlerCtx);

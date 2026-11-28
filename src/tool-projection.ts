@@ -962,7 +962,7 @@ export interface PreparedToolInvocation {
   readonly args: unknown;
   readonly ctx: UnifiedToolContext;
   invoke(): Promise<ToolResponse | ToolResult>;
-  finalize(response: ToolResponse | ToolResult): Promise<ToolResult>;
+  finalize(response: ToolResponse | ToolResult, adaptBatchResult?: boolean): Promise<ToolResult>;
 }
 
 /* ─── Manifest declarations ──────────────────────────────────────────── */

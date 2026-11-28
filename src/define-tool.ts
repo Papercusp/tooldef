@@ -3491,8 +3491,8 @@ function registerLegacyAsProjected<TArgs extends StandardSchemaV1>(
       args: parsed.value,
       ctx: legacyCtx as unknown as UnifiedToolContext,
       invoke: () => def.handler(parsed.value, legacyCtx),
-      finalize: async rawResponse => {
-        const response = batch.result ? batch.result(rawResponse, parsed.value) : rawResponse;
+      finalize: async (rawResponse, adaptBatchResult) => {
+        const response = adaptBatchResult && batch.result ? batch.result(rawResponse, parsed.value) : rawResponse;
         const explicitFullRequest = isExplicitFullPayloadRequest(callTier, ctx);
         // A raw ToolResult (MCP content shape) normally passes through untouched —
         // parity with the role-gated wrapper below. EXCEPT: on the agent-facing MCP
@@ -3732,8 +3732,8 @@ function registerRoleGatedAsProjected<TArgs extends StandardSchemaV1>(
       args: parsed.value,
       ctx: handlerCtx,
       invoke: () => def.handler(parsed.value, handlerCtx),
-      finalize: async rawResponse => {
-        const out = batch.result ? batch.result(rawResponse, parsed.value) : rawResponse;
+      finalize: async (rawResponse, adaptBatchResult) => {
+        const out = adaptBatchResult && batch.result ? batch.result(rawResponse, parsed.value) : rawResponse;
         const explicitFullRequest = isExplicitFullPayloadRequest(callTier, handlerCtx);
 
         // Already a ToolResult? The handler self-serialized its content — pass it
