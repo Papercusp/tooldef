@@ -76,7 +76,11 @@ export interface ToolBatchDeclaration<TArgs = unknown, TContext = UnifiedToolCon
   readonly result?: (response: ToolResponse | ToolResult, args: TArgs) => ToolResponse | ToolResult;
   readonly legacy?: { readonly schema: StandardSchemaV1 } & (
     | { readonly toOperation: (args: unknown) => unknown }
-    | { readonly toOperations: (args: unknown) => readonly Record<string, unknown>[] }
+    | {
+        readonly toOperations: (args: unknown) => readonly Record<string, unknown>[];
+        /** Encode admitted read outcomes for callers using the tool's original bulk response. */
+        readonly combineResults?: (items: readonly (NormalizedBatchItem & { outcome: BatchItemResult })[]) => ToolResponse;
+      }
   );
   /** Never called by normalization or registration; admission is a dispatch concern. */
   readonly execute?: (

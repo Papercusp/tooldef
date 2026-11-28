@@ -82,6 +82,7 @@ import { prepareDispatchPremises } from './dispatch-premises';
 import { dispatchWithToolExecution, selectToolExecution, type ToolExecutionReceipt, type ToolExecutionRefusal } from './execution-contract';
 import { type BatchItemResult, type BatchResult, type NativeBatchResult } from './batch';
 import { standardValidate } from './standard-schema';
+import { formatOptsFromCtx, serializeToolResponse } from './serialize-result';
 
 /* ─── Step names ─────────────────────────────────────────────────────── */
 
@@ -2648,7 +2649,10 @@ export async function runBatchDispatchStack(
     return { ok: false, error: { code: 'invalid_input', message: error instanceof Error ? error.message : String(error) } };
   }
   const legacyResponse = deps.batchResponseVersion === 'operation-v0';
-  if (legacyResponse && request.items.length !== 1) {
+  const legacy = tool.batch?.legacy;
+  const combineResults = legacyResponse && request.source === 'legacy' && tool.effect === 'read' && !tool.effectForCall &&
+    legacy && 'toOperations' in legacy ? legacy.combineResults : undefined;
+  if (legacyResponse && !combineResults && request.items.length !== 1) {
     return { ok: false, error: { code: 'invalid_input',
       message: 'operation-v0 requires exactly one operation; use batch-v1 to receive every item outcome.' } };
   }
@@ -2689,11 +2693,13 @@ export async function runBatchDispatchStack(
     // a mutable context object between children. All children consume one budget.
     const descriptors = Object.getOwnPropertyDescriptors(ctx);
     descriptors.deadlineAtMs = { value: deadlineAtMs, enumerable: true, configurable: true, writable: true };
+    if (combineResults) descriptors.requestedStructured = { value: true, enumerable: true, configurable: true };
     const childCtx = Object.defineProperties(Object.create(Object.getPrototypeOf(ctx)), descriptors) as UnifiedToolContext;
     try {
       // notify-classification: {"id":"libs/generic/tooldef/src/dispatch-stack.ts#<module>/runBatchDispatchStack/invokeItem:3f5fe03d519b8065a17a:1","classification":"durable","reason":"Unresolved callback branches reach notification roots at this exact source site. No loss-tolerance or terminal-delivery proof is established; preserve the delivery requirement through wrappers. Delivery remains unverified.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
       return await runOperationDispatchStack(tool, toolName, args, childCtx, deps, stack,
-        coordinator ? { itemId: item.itemId, coordinator } : undefined, legacyResponse ? undefined : item.itemId);
+        coordinator ? { itemId: item.itemId, coordinator } : undefined,
+        legacyResponse && !combineResults ? undefined : item.itemId);
     } catch (error) {
       return { ok: false, error: { code: 'handler_error', message: error instanceof Error ? error.message : String(error) } };
     } finally {
@@ -2709,7 +2715,7 @@ export async function runBatchDispatchStack(
     // notify-classification: {"id":"libs/generic/tooldef/src/dispatch-stack.ts#<module>/runBatchDispatchStack:f14a1a8aa23ea6f684e6:1","classification":"durable","reason":"Unresolved callback branches reach notification roots at this exact source site. No loss-tolerance or terminal-delivery proof is established; preserve the delivery requirement through wrappers. Delivery remains unverified.","durablePath":"UNVERIFIED requirement: plan:dbos-durability-right-sizing-2026-10-21#P-009","deliveryState":"unverified"}
     else for (const item of preparedItems) children.push(await invokeItem(item));
     // Negotiation is independent of request syntax and preserves original bytes.
-    if (legacyResponse) return children[0];
+    if (legacyResponse && !combineResults) return children[0];
     for (let index = 0; index < children.length; index++) {
       const item = request.items[index];
       const child = children[index];
@@ -2728,6 +2734,21 @@ export async function runBatchDispatchStack(
       }
     }
   } finally { coordinator?.dispose(); }
+  if (combineResults) {
+    try {
+      const response = combineResults(request.items.map((item, index) => ({ ...item, outcome: results[index] })));
+      const serialized = serializeToolResponse(response, { ...formatOptsFromCtx(ctx, undefined), toolName });
+      const result: ToolResult = { content: serialized.content as ToolResult['content'], _meta: serialized._meta };
+      if (serialized.structuredContent !== undefined) result.structuredContent = serialized.structuredContent;
+      if (serialized.isError !== undefined) result.isError = serialized.isError;
+      if (coordinator?.protocolErrors.length) {
+        result._meta = { ...result._meta, nativeBatch: { protocolErrors: [...coordinator.protocolErrors] } };
+      }
+      return { ok: true, result };
+    } catch (error) {
+      return { ok: false, error: { code: 'handler_error', message: error instanceof Error ? error.message : String(error) } };
+    }
+  }
   const succeeded = results.filter(item => item.ok).length;
   const data: BatchResult = { ok: succeeded === results.length, batchId, results,
     counts: { ok: succeeded, failed: results.length - succeeded } };
