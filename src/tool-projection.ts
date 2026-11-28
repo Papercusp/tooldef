@@ -578,6 +578,8 @@ export interface UnifiedToolContext {
   dispatchTool?: (
     toolName: string,
     toolArgs?: unknown,
+    /** Server-selected entry point for a folded call. Separate from public tool arguments. */
+    options?: Pick<UnifiedToolContext, 'telemetrySurface'>,
   ) => Promise<{
     content: ReadonlyArray<unknown>;
     isError?: boolean;
