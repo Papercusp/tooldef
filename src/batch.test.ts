@@ -128,6 +128,51 @@ describe('batch coordinator through ordinary child dispatch', () => {
     expect(onDispatchStart).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('shapes recombined legacy reads once for the requesting caller (principal=%s)', async principal => {
+    const name = 'batch-fixture:tiered-read-' + principal;
+    const one = z.strictObject({ key: z.string() });
+    const many = z.strictObject({ keys: z.array(z.string()) });
+    const handler = vi.fn(async ({ key }: z.infer<typeof one>) => ({ data: { key, detail: 'full ' + key } }));
+    const trimmed = vi.fn((data: unknown) => {
+      const { rows, receipt } = data as { rows: Array<{ key: string }>; receipt: string[] };
+      return { rows: rows.map(({ key }) => ({ key })), receipt };
+    });
+    const definition = {
+      name, args: one, capability: 'test:read', effect: 'read' as const, handler, shape: { trimmed },
+      batch: {
+        operation: one,
+        legacy: {
+          schema: many,
+          toOperations: (input: unknown) => many.parse(input).keys.map(key => ({ key })),
+          combineResults: items => ({ data: {
+            rows: items.map(item => item.outcome.output?.structuredContent),
+            receipt: items.map(item => item.itemId),
+          } }),
+        },
+      } satisfies ToolBatchDeclaration,
+    };
+    if (principal) defineTool(definition);
+    else defineTool({ ...definition, requirePrincipal: false });
+    const tool = lookupByMcpName(name)!;
+    const ctx: UnifiedToolContext = { ...context(), contextTier: 'trimmed', requestedFormat: 'json',
+      principal: { slug: 'fixture', workspaceId: 'default', capabilities: new Set(['test:read']) } };
+    const input = { keys: ['a', 'b'] };
+    const deps = { batchResponseVersion: 'operation-v0' as const };
+    const result = await dispatchProjectedTool(tool, name, input, ctx, deps);
+    expect(result.ok).toBe(true);
+    const body = JSON.parse((result.result!.content[0] as { text: string }).text);
+    expect(body).toEqual({ rows: [{ key: 'a' }, { key: 'b' }], receipt: ['item-1', 'item-2'] });
+    expect(trimmed).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(2);
+
+    const full = await dispatchProjectedTool(tool, name, input, { ...ctx, requestedStructured: true }, deps);
+    expect(full.result?.structuredContent).toEqual({
+      rows: [{ key: 'a', detail: 'full a' }, { key: 'b', detail: 'full b' }], receipt: ['item-1', 'item-2'],
+    });
+    expect(trimmed).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(4);
+  });
+
   it.each([false, true])('runs registered tools through the public canonical path (principal=%s)', async principal => {
     const name = 'batch-fixture:public-' + principal;
     const effects: string[] = [];

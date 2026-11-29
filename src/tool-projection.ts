@@ -1092,6 +1092,8 @@ export interface ProjectedTool {
   batchContract?: ToolBatchContract;
   /** Shares argument validation and result finalization with the ordinary fn. */
   prepareInvocation?(input: unknown, ctx: UnifiedToolContext): Promise<PreparedToolInvocation>;
+  /** Apply the caller's output contract once to a recombined legacy read. */
+  serializeCombinedRead?(response: ToolResponse, input: unknown, ctx: UnifiedToolContext): Promise<ToolResult>;
   /** Normalized at registration; legacy/plugin omission uses request-bound auto. */
   execution?: import('./execution-contract').ToolExecutionDeclaration | import('./execution-contract').ToolExecutionContract;
   /** Owning plugin name. Built-in tools use 'agent-mcp' or similar. */

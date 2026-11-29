@@ -530,6 +530,41 @@ async function negotiateToolDelta(
   return base;
 }
 
+type PayloadDefinition = Pick<ToolDefinition,
+  'name' | 'shape' | 'ignoreSessionPayloadTier' | 'payloadTierCeilingChars' | 'result' | 'delta'>;
+
+function shapeDefinedPayload(
+  def: PayloadDefinition,
+  response: ToolResponse,
+  ctx: UnifiedToolContext,
+  options: { args: unknown; effect?: 'read' | 'write'; callTier?: ReturnType<typeof extractPayloadTier>['callTier'] },
+): ToolResponse {
+  const { args, effect, callTier } = options;
+  return applyPayloadTier({
+    toolName: def.name,
+    effect,
+    shape: def.shape,
+    response,
+    tier: ctx.requestedStructured === true ? 'full'
+      : resolvePayloadTier(callTier, ctx.contextTier, { ignoreSessionTier: def.ignoreSessionPayloadTier }),
+    explicitFullRequest: isExplicitFullPayloadRequest(callTier, ctx),
+    deferHardCeilingToResultDoor: ctx.transport === 'mcp',
+    ceilingChars: def.payloadTierCeilingChars,
+    args,
+    sourceProjection: ctx.sourceProjection,
+    log: message => ctx.log(message),
+    rawDispatchTemplate: ctx.rawDispatchTemplate,
+  });
+}
+
+function combinedReadSerializer(def: PayloadDefinition, eligibility: EligibilityResult | undefined, readColumns?: ColumnSpec[]) {
+  return (response: ToolResponse, input: unknown, ctx: UnifiedToolContext) => {
+    const { input: args, callTier } = extractPayloadTier(unwrapUnparsedToolInput(input));
+    const shaped = shapeDefinedPayload(def, response, ctx, { args, callTier: callTier ?? ctx.payloadTierOverride, effect: 'read' });
+    return serializeProjectedResult(shaped, ctx, eligibility, def, readColumns, args);
+  };
+}
+
 async function serializeProjectedResult(
   response: ToolResponse,
   ctx: UnifiedToolContext,
@@ -3526,46 +3561,7 @@ function registerLegacyAsProjected<TArgs extends StandardSchemaV1>(
           reencodedRawResultMeta = marked._meta;
           tierInput = reencoded;
         }
-        // Payload-tier shaping (context-trimming-tiers D-004): shape the DATA per
-        // the session/call tier before format-aware serialization. Unshaped tools
-        // pass through byte-identical.
-        const shaped = applyPayloadTier({
-          toolName: def.name,
-          effect: callEffect,
-          shape: def.shape,
-          response: tierInput,
-          // WI-37843: a tool may opt OUT of routine per-session shaping, in which
-          // case the session tier is discarded and an un-overridden call resolves
-          // to 'full'. An explicit per-call payloadTier still wins either way.
-          tier:
-            ctx.requestedStructured === true
-              ? 'full'
-              : resolvePayloadTier(callTier, ctx.contextTier, {
-                  ignoreSessionTier: def.ignoreSessionPayloadTier,
-                }),
-          // A caller-selected full tier is the documented escape hatch out of
-          // shaping AND the hard ceiling (WI-5078): it can arrive as a per-call
-          // payloadTier:'full', an explicit ctx_tier=full choice, or a structured
-          // content request (which also requires schema-valid raw data).
-          // The latter must be stamped too, because the downstream result-door
-          // sees only serialized metadata and otherwise generically re-projects
-          // the raw body (EI-22586965566163070). A ctx-borne
-          // `transportCapExempt` consumer (code:run's inner dispatch — the result
-          // never reaches an agent's context) gets the same exemption
-          // (EI-18719561823587590).
-          explicitFullRequest,
-          deferHardCeilingToResultDoor: ctx.transport === 'mcp',
-          // WI-37843: a tool may raise its OWN hard ceiling (coord:orient, the
-          // session-bootstrap read, whose full payload IS the value). Absent ⇒ the
-          // shared PAYLOAD_TIER_HARD_CEILING_CHARS, unchanged for every other tool.
-          ceilingChars: def.payloadTierCeilingChars,
-          args: parsed.value,
-          sourceProjection: ctx.sourceProjection,
-          log: (m) => ctx.log(m),
-          // EI-20720054720826414: the host's executable raw-dispatch spelling for
-          // the recovery `next` — absent ⇒ the generic host-neutral wording.
-          rawDispatchTemplate: ctx.rawDispatchTemplate,
-        });
+        const shaped = shapeDefinedPayload(def, tierInput, ctx, { args: parsed.value, effect: callEffect, callTier });
         return disclose(
           serializeProjectedResult(shaped, ctx, eligibility, def, readColumns, parsed.value)
             .then((serialized) => mergeReencodedRawResultMetadata(serialized, reencodedRawResultMeta)),
@@ -3584,6 +3580,7 @@ function registerLegacyAsProjected<TArgs extends StandardSchemaV1>(
     batch,
     batchContract,
     prepareInvocation,
+    serializeCombinedRead: combinedReadSerializer(def, eligibility, readColumns),
     description: def.description,
     // Where this tool was defined (absolute, captured from the call stack).
     // Null when the stack was unreadable — never guessed.
@@ -3766,46 +3763,7 @@ function registerRoleGatedAsProjected<TArgs extends StandardSchemaV1>(
           tierInput = reencoded;
         }
 
-        // Payload-tier shaping (context-trimming-tiers D-004): shape the DATA per
-        // the session/call tier before format-aware serialization. Unshaped tools
-        // pass through byte-identical.
-        const shaped = applyPayloadTier({
-          toolName: def.name,
-          effect: callEffect,
-          shape: def.shape,
-          response: tierInput,
-          // WI-37843: a tool may opt OUT of routine per-session shaping, in which
-          // case the session tier is discarded and an un-overridden call resolves
-          // to 'full'. An explicit per-call payloadTier still wins either way.
-          tier:
-            handlerCtx.requestedStructured === true
-              ? 'full'
-              : resolvePayloadTier(callTier, handlerCtx.contextTier, {
-                  ignoreSessionTier: def.ignoreSessionPayloadTier,
-                }),
-          // A caller-selected full tier is the documented escape hatch out of
-          // shaping AND the hard ceiling (WI-5078): it can arrive as a per-call
-          // payloadTier:'full', an explicit ctx_tier=full choice, or a structured
-          // content request (which also requires schema-valid raw data).
-          // The latter must be stamped too, because the downstream result-door
-          // sees only serialized metadata and otherwise generically re-projects
-          // the raw body (EI-22586965566163070). A ctx-borne
-          // `transportCapExempt` consumer (code:run's inner dispatch — the result
-          // never reaches an agent's context) gets the same exemption
-          // (EI-18719561823587590).
-          explicitFullRequest,
-          deferHardCeilingToResultDoor: handlerCtx.transport === 'mcp',
-          // WI-37843: a tool may raise its OWN hard ceiling (coord:orient, the
-          // session-bootstrap read, whose full payload IS the value). Absent ⇒ the
-          // shared PAYLOAD_TIER_HARD_CEILING_CHARS, unchanged for every other tool.
-          ceilingChars: def.payloadTierCeilingChars,
-          args: parsed.value,
-          sourceProjection: handlerCtx.sourceProjection,
-          log: (m) => handlerCtx.log(m),
-          // EI-20720054720826414: the host's executable raw-dispatch spelling for
-          // the recovery `next` — absent ⇒ the generic host-neutral wording.
-          rawDispatchTemplate: handlerCtx.rawDispatchTemplate,
-        });
+        const shaped = shapeDefinedPayload(def, tierInput, handlerCtx, { args: parsed.value, effect: callEffect, callTier });
         // ToolResponse envelope → format-aware MCP content[] + _meta.
         return disclose(
           serializeProjectedResult(shaped, handlerCtx, eligibility, def, readColumns, parsed.value)
@@ -3825,6 +3783,7 @@ function registerRoleGatedAsProjected<TArgs extends StandardSchemaV1>(
     batch,
     batchContract,
     prepareInvocation,
+    serializeCombinedRead: combinedReadSerializer(def, eligibility, readColumns),
     description: def.description,
     // Where this tool was defined (absolute, captured from the call stack).
     // Null when the stack was unreadable — never guessed.

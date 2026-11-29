@@ -2737,7 +2737,9 @@ export async function runBatchDispatchStack(
   if (combineResults) {
     try {
       const response = combineResults(request.items.map((item, index) => ({ ...item, outcome: results[index] })));
-      const serialized = serializeToolResponse(response, { ...formatOptsFromCtx(ctx, undefined), toolName });
+      const serialized = tool.serializeCombinedRead
+        ? await tool.serializeCombinedRead(response, input, ctx)
+        : serializeToolResponse(response, { ...formatOptsFromCtx(ctx, undefined), toolName });
       const result: ToolResult = { content: serialized.content as ToolResult['content'], _meta: serialized._meta };
       if (serialized.structuredContent !== undefined) result.structuredContent = serialized.structuredContent;
       if (serialized.isError !== undefined) result.isError = serialized.isError;
