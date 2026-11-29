@@ -63,6 +63,50 @@ describe.each(['legacy', 'role'] as const)('canonical data error metadata — %s
   });
 });
 
+describe.each(['legacy', 'role'] as const)('batch row payload shaping — %s wrapper', (wrapper) => {
+  it.each(['trimmed', 'standard', 'full'] as const)('matches the operation row for the %s tier', async tier => {
+    const name = `test:shaped-batch-${wrapper}-${tier}`;
+    type Row = { id: string; detail?: string };
+    const rowsOf = (data: unknown) => (data as { results?: Row[] }).results;
+    const shape = vi.fn((data: unknown) => {
+      const rows = rowsOf(data);
+      return rows ? { results: rows.map(({ id }) => ({ id })) } : data;
+    });
+    const definition = {
+      name, capability: 'test:read', effect: 'read' as const, description: 'Read one fixture row.',
+      args: z.object({ id: z.string() }),
+      shape: { trimmed: shape, standard: shape },
+      batch: {
+        result(response: import('./types').ToolResponse | import('./wire').ToolResult) {
+          if (!('data' in response)) throw new Error('Expected a row envelope');
+          return { ...response, data: rowsOf(response.data)![0] };
+        },
+      },
+      async handler({ id }: { id: string }) { return { data: { results: [{ id, detail: 'full fixture detail' }] } }; },
+    };
+    if (wrapper === 'legacy') defineTool(definition);
+    else defineTool({ ...definition, requirePrincipal: false, agentRoles: ['operator'] });
+    const tool = lookupByMcpName(name)!;
+    const context = ctx({ role: 'operator', requestedFormat: 'json', contextTier: tier });
+    const legacy = await dispatchProjectedTool(tool, name, { id: 'one' }, context, DEPS);
+    const canonical = await dispatchProjectedTool(tool, name, {
+      _batch: 1, items: [{ itemId: 'first', args: { id: 'one' } }],
+    }, context, { batchResponseVersion: 'batch-v1' });
+    expect(legacy.ok).toBe(true);
+    expect(canonical.ok).toBe(true);
+    const legacyBody = JSON.parse((legacy.result!.content[0] as { text: string }).text);
+    const batch = canonical.result!.structuredContent as unknown as import('./batch').BatchResult;
+    expect(batch.results[0]).toMatchObject({ itemId: 'first', status: 'completed' });
+    const row = JSON.parse((batch.results[0].output!.content[0] as { text: string }).text);
+    expect(row).toEqual(legacyBody.results[0]);
+    expect(row).toEqual(tier === 'full' ? { id: 'one', detail: 'full fixture detail' } : { id: 'one' });
+    if (tier !== 'full') {
+      expect(shape).toHaveBeenCalledTimes(2);
+      expect(shape.mock.calls.every(([data]) => Array.isArray(rowsOf(data)))).toBe(true);
+    }
+  });
+});
+
 describe('MCP streaming exposure', () => {
   it('preserves explicit streaming metadata for legacy and role-gated defineTool calls', () => {
     defineTool({

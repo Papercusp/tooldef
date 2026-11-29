@@ -557,6 +557,25 @@ function shapeDefinedPayload(
   });
 }
 
+/** A declared shaper reads the handler's envelope. Extract its logical batch row only after that shape has run. */
+function adaptDefinedBatchResult<TArgs>(
+  raw: ToolResponse | ToolResult,
+  batch: Pick<ToolBatchDeclaration<TArgs>, 'result' | 'legacy'>,
+  adapt: boolean | undefined,
+  def: PayloadDefinition,
+  ctx: UnifiedToolContext,
+  options: { args: TArgs; effect?: 'read' | 'write'; callTier?: ReturnType<typeof extractPayloadTier>['callTier'] },
+) {
+  if (!adapt || !batch.result) return { output: raw, tierApplied: false };
+  if (def.shape && raw && 'data' in raw && !('content' in raw)) {
+    // Validate the source selector before a domain shaper can transform the row.
+    batch.legacy?.validateResult?.(raw, options.args);
+    const shaped = shapeDefinedPayload(def, raw, ctx, options);
+    return { output: batch.result(shaped, options.args), tierApplied: true };
+  }
+  return { output: batch.result(raw, options.args), tierApplied: false };
+}
+
 function combinedReadSerializer(def: PayloadDefinition, eligibility: EligibilityResult | undefined, readColumns?: ColumnSpec[]) {
   return (response: ToolResponse, input: unknown, ctx: UnifiedToolContext) => {
     const { input: args, callTier } = extractPayloadTier(unwrapUnparsedToolInput(input));
@@ -3527,7 +3546,10 @@ function registerLegacyAsProjected<TArgs extends StandardSchemaV1>(
       ctx: legacyCtx as unknown as UnifiedToolContext,
       invoke: () => def.handler(parsed.value, legacyCtx),
       finalize: async (rawResponse, adaptBatchResult) => {
-        const response = adaptBatchResult && batch.result ? batch.result(rawResponse, parsed.value) : rawResponse;
+        const shapeOptions = { args: parsed.value, effect: callEffect, callTier };
+        const { output: response, tierApplied } = adaptDefinedBatchResult(
+          rawResponse, batch, adaptBatchResult, def, ctx, shapeOptions,
+        );
         const explicitFullRequest = isExplicitFullPayloadRequest(callTier, ctx);
         // A raw ToolResult (MCP content shape) normally passes through untouched —
         // parity with the role-gated wrapper below. EXCEPT: on the agent-facing MCP
@@ -3561,7 +3583,7 @@ function registerLegacyAsProjected<TArgs extends StandardSchemaV1>(
           reencodedRawResultMeta = marked._meta;
           tierInput = reencoded;
         }
-        const shaped = shapeDefinedPayload(def, tierInput, ctx, { args: parsed.value, effect: callEffect, callTier });
+        const shaped = tierApplied ? tierInput : shapeDefinedPayload(def, tierInput, ctx, shapeOptions);
         return disclose(
           serializeProjectedResult(shaped, ctx, eligibility, def, readColumns, parsed.value)
             .then((serialized) => mergeReencodedRawResultMetadata(serialized, reencodedRawResultMeta)),
@@ -3730,7 +3752,10 @@ function registerRoleGatedAsProjected<TArgs extends StandardSchemaV1>(
       ctx: handlerCtx,
       invoke: () => def.handler(parsed.value, handlerCtx),
       finalize: async (rawResponse, adaptBatchResult) => {
-        const out = adaptBatchResult && batch.result ? batch.result(rawResponse, parsed.value) : rawResponse;
+        const shapeOptions = { args: parsed.value, effect: callEffect, callTier };
+        const { output: out, tierApplied } = adaptDefinedBatchResult(
+          rawResponse, batch, adaptBatchResult, def, handlerCtx, shapeOptions,
+        );
         const explicitFullRequest = isExplicitFullPayloadRequest(callTier, handlerCtx);
 
         // Already a ToolResult? The handler self-serialized its content — pass it
@@ -3763,7 +3788,7 @@ function registerRoleGatedAsProjected<TArgs extends StandardSchemaV1>(
           tierInput = reencoded;
         }
 
-        const shaped = shapeDefinedPayload(def, tierInput, handlerCtx, { args: parsed.value, effect: callEffect, callTier });
+        const shaped = tierApplied ? tierInput : shapeDefinedPayload(def, tierInput, handlerCtx, shapeOptions);
         // ToolResponse envelope → format-aware MCP content[] + _meta.
         return disclose(
           serializeProjectedResult(shaped, handlerCtx, eligibility, def, readColumns, parsed.value)
