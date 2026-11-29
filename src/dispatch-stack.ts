@@ -2695,6 +2695,7 @@ export async function runBatchDispatchStack(
     // a mutable context object between children. All children consume one budget.
     const descriptors = Object.getOwnPropertyDescriptors(ctx);
     descriptors.deadlineAtMs = { value: deadlineAtMs, enumerable: true, configurable: true, writable: true };
+    descriptors.legacyReadPosition = { value: item.legacyReadPosition, enumerable: true, configurable: true };
     if (combineResults) descriptors.requestedStructured = { value: true, enumerable: true, configurable: true };
     const childCtx = Object.defineProperties(Object.create(Object.getPrototypeOf(ctx)), descriptors) as UnifiedToolContext;
     try {

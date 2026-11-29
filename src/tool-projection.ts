@@ -20,7 +20,7 @@
 
 import { type ZodTypeAny } from 'zod';
 import { resolveToolExecutionContract } from './execution-contract';
-import { assertBatchOperationSchema, nestSchema, resolveToolBatchDeclaration, type ToolBatchContract, type ToolBatchDeclaration } from './batch';
+import { assertBatchOperationSchema, nestSchema, resolveToolBatchDeclaration, type LegacyReadPosition, type ToolBatchContract, type ToolBatchDeclaration } from './batch';
 import type {
   EmitCallback,
   ProgressCallback,
@@ -405,6 +405,8 @@ export interface UnifiedToolContext {
    * never a validated tool argument.
    */
   sourceProjection?: unknown;
+  /** Dispatcher-owned original row index and distinct row count for a split legacy keyed read. */
+  legacyReadPosition?: LegacyReadPosition;
   /**
    * Host-stamped audit record of how a transport-level reduction (a caller
    * projection or a named result view) materialized this call's source — for

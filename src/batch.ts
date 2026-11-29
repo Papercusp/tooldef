@@ -24,6 +24,13 @@ export interface NormalizedBatchItem {
   readonly itemId: string;
   /** Original operation input; ordinary child validation still runs before effects. */
   readonly args: Record<string, unknown>;
+  /** Position in the original keyed read, which can coalesce repeated selectors. */
+  readonly legacyReadPosition?: LegacyReadPosition;
+}
+
+export interface LegacyReadPosition {
+  readonly index: number;
+  readonly count: number;
 }
 
 export interface NormalizedBatchRequest {
@@ -82,6 +89,8 @@ export interface ToolBatchDeclaration<TArgs = unknown, TContext = UnifiedToolCon
     | { readonly toOperation: (args: unknown) => unknown }
     | {
         readonly toOperations: (args: unknown) => readonly Record<string, unknown>[];
+        /** String selector whose first occurrence determines the row in the original read result. */
+        readonly resultKey?: string;
         /** Encode admitted read outcomes for callers using the tool's original bulk response. */
         readonly combineResults?: (items: readonly (NormalizedBatchItem & { outcome: BatchItemResult })[]) => ToolResponse;
       }
@@ -178,6 +187,21 @@ function envelopeItems(input: Record<string, unknown>, maxItems: number): readon
   }));
 }
 
+function withLegacyReadPositions(items: readonly NormalizedBatchItem[], resultKey: string): readonly NormalizedBatchItem[] {
+  const rows = new Map<string, number>();
+  const indexed = items.map(item => {
+    const key = item.args[resultKey];
+    if (typeof key !== 'string') throw new BatchEnvelopeError('Legacy read adapter produced an operation without its string result key.');
+    const index = rows.get(key) ?? rows.size;
+    rows.set(key, index);
+    return { item, index };
+  });
+  return Object.freeze(indexed.map(({ item, index }) => Object.freeze({
+    ...item,
+    legacyReadPosition: Object.freeze({ index, count: rows.size }),
+  })));
+}
+
 /** Shallow, operation-first normalization. It does not dispatch or repair arguments. */
 export async function normalizeBatchRequest(
   input: unknown,
@@ -209,7 +233,8 @@ export async function normalizeBatchRequest(
         const operations = declaration.legacy.toOperations(parsed.value);
         if (!Array.isArray(operations)) throw new BatchEnvelopeError('Legacy bulk adapter must return an array of operations.');
         const items = envelopeItems({ items: operations.map(args => ({ args })) }, maxItems);
-        return Object.freeze({ source: 'legacy', items });
+        const key = declaration.legacy.resultKey;
+        return Object.freeze({ source: 'legacy', items: key === undefined ? items : withLegacyReadPositions(items, key) });
       }
       const args = declaration.legacy.toOperation(parsed.value);
       if (!isObject(args)) throw new BatchEnvelopeError('Legacy adapter must return one operation object.');
