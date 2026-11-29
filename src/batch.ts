@@ -74,7 +74,11 @@ export interface ToolBatchDeclaration<TArgs = unknown, TContext = UnifiedToolCon
   readonly toHandlerArgs?: (args: unknown) => TArgs;
   /** Project the logical child response for batch-v1, before normal serialization. */
   readonly result?: (response: ToolResponse | ToolResult, args: TArgs) => ToolResponse | ToolResult;
-  readonly legacy?: { readonly schema: StandardSchemaV1 } & (
+  readonly legacy?: {
+    readonly schema: StandardSchemaV1;
+    /** Check a legacy child before returning its original response shape. */
+    readonly validateResult?: (response: ToolResponse | ToolResult, args: TArgs) => void;
+  } & (
     | { readonly toOperation: (args: unknown) => unknown }
     | {
         readonly toOperations: (args: unknown) => readonly Record<string, unknown>[];

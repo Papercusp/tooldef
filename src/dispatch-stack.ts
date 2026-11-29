@@ -1090,12 +1090,14 @@ const invokeStep: DispatchStep = {
           if (ov !== PASS_THROUGH) { exec.quotaConsumed = true; return ov as ToolResult; }
         }
         const adaptBatchResult = tool.batch?.result !== undefined && deps.batchResponseVersion !== 'operation-v0';
-        if (tool.prepareInvocation && (exec.nativeBatch || adaptBatchResult)) {
+        const validateLegacyResult = deps.batchResponseVersion === 'operation-v0' ? tool.batch?.legacy?.validateResult : undefined;
+        if (tool.prepareInvocation && (exec.nativeBatch || adaptBatchResult || validateLegacyResult)) {
           exec.quotaConsumed = true;
           const prepared = await tool.prepareInvocation(input, handlerCtx);
           const response = exec.nativeBatch
             ? await exec.nativeBatch.coordinator.arrive(exec.nativeBatch.itemId, exec, prepared)
             : await prepared.invoke();
+          validateLegacyResult?.(response, prepared.args);
           return prepared.finalize(response, adaptBatchResult);
         }
         exec.quotaConsumed = true;
